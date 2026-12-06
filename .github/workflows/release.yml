@@ -29,7 +29,8 @@ jobs:
         with:
           # semantic-release 26 的 engines 是 node >=26.13，22 会在运行时失败
           node-version: 26
-          registry-url: 'https://registry.npmjs.org'
+          # 不设 registry-url：它会写入一个指向空 NODE_AUTH_TOKEN 的 .npmrc，
+          # 让 semantic-release 误以为已有认证、从而跳过 NPM_TOKEN（导致 401）。
 
       # 名录收录的硬要求：必须真的可安装。发版前挡住"发一个装不上的包"。
       - name: Installable manifest must be present
