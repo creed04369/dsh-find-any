@@ -1,0 +1,34 @@
+name: debug-auth
+
+on:
+  workflow_dispatch:
+
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 26
+      - name: Probe npm auth
+        env:
+          NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: |
+          set +e
+          echo "node=$(node -v) npm=$(npm -v)"
+          echo "token_len=${#NPM_TOKEN}"
+          echo "token_sha=$(printf %s "$NPM_TOKEN" | sha256sum | cut -c1-12)"
+          printf '//registry.npmjs.org/:_authToken = ${NPM_TOKEN}\n' > /tmp/probe.npmrc
+          echo "--- npmrc written ---"
+          sed 's/npm_[A-Za-z0-9]*/npm_***/' /tmp/probe.npmrc
+          echo "--- whoami (userconfig) ---"
+          npm whoami --userconfig /tmp/probe.npmrc --registry https://registry.npmjs.org
+          echo "rc=$?"
+          echo "--- whoami (inline flag) ---"
+          npm whoami --registry https://registry.npmjs.org --//registry.npmjs.org/:_authToken="$NPM_TOKEN"
+          echo "rc=$?"
+          echo "--- curl bearer ---"
+          curl -s -o /dev/null -w 'http=%{http_code}\n' -H "Authorization: Bearer $NPM_TOKEN" https://registry.npmjs.org/-/whoami
+          echo "--- npm config list ---"
+          npm config list
