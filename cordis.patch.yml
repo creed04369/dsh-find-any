@@ -1,0 +1,4 @@
+# dsh-find-any bundle patch — inserts this plugin into a profile's layer stack.
+- insert:
+    - id: dsh-find-any
+      name: 'dsh-find-any'
