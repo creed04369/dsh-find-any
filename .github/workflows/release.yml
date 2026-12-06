@@ -1,0 +1,89 @@
+name: release
+
+# semantic-release 接管版本号：commit 写 feat:/fix: 后 push main 即自动
+# 算版本 → 打 tag → npm publish(--provenance) → GitHub Release → CHANGELOG。
+# 市场侧无需任何动作：它自动从 GitHub 仓库 + npm registry 跟进。
+on:
+  push:
+    branches: ['main']
+
+permissions:
+  contents: write   # semantic-release 需要 push 版本提交、tag 和 Release
+  id-token: write   # npm provenance 的 OIDC
+  issues: write     # 失败时写 PR/issue 评论
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    name: release
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # semantic-release 需要完整历史来算下一个版本
+
+      - uses: actions/setup-node@v4
+        with:
+          # semantic-release 26 的 engines 是 node >=26.13，22 会在运行时失败
+          node-version: 26
+          registry-url: 'https://registry.npmjs.org'
+
+      # 名录收录的硬要求：必须真的可安装。发版前挡住"发一个装不上的包"。
+      - name: Installable manifest must be present
+        run: |
+          node -e '
+          const fs = require("node:fs");
+          const pkg = JSON.parse(fs.readFileSync("package.json", "utf8"));
+          const patch = pkg.dsh && pkg.dsh.bundle && pkg.dsh.bundle.patch;
+          if (!patch) { console.error("::error::package.json is missing dsh.bundle.patch"); process.exit(1); }
+          if (!fs.existsSync(patch)) { console.error("::error::dsh.bundle.patch points at a missing file: " + patch); process.exit(1); }
+          console.log("dsh.bundle.patch ok -> " + patch);
+          '
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Show package contents
+        run: npm pack --dry-run
+
+      - name: Release
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: npx semantic-release
+
+      # 出厂自检：registry 有时会短暂返回旧 latest 或 tarball 404（占位包现象）。
+      # 版本号取 package.json——semantic-release 已在 prepare 阶段把它 bump 到新版本；
+      # 若本次无可发布内容，version 保持原样，这里也能正确通过。
+      - name: Verify the registry serves this version
+        run: |
+          set -euo pipefail
+          name="$(node -p "require('./package.json').name")"
+          ver="$(node -p "require('./package.json').version")"
+
+          for i in $(seq 1 24); do
+            latest="$(npm view "$name" dist-tags.latest 2>/dev/null || true)"
+            if [ "$latest" = "$ver" ]; then
+              echo "dist-tags.latest = $ver"
+              break
+            fi
+            echo "waiting for registry to report $ver (currently ${latest:-<none>}) — attempt $i/24"
+            if [ "$i" -eq 24 ]; then
+              echo "::error::registry latest never became $ver"
+              exit 1
+            fi
+            sleep 10
+          done
+
+          tarball="$(npm view "$name@$ver" dist.tarball)"
+          echo "tarball: $tarball"
+          code="$(curl -sS -o /dev/null -w '%{http_code}' -L "$tarball")"
+          if [ "$code" != "200" ]; then
+            echo "::error::tarball returned HTTP $code"
+            exit 1
+          fi
+
+          echo "released $name@$ver"
